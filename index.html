@@ -166,6 +166,8 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:#fafaf5}tr.active-a
 .winners{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
 .winners li{display:flex;gap:10px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line)}
 .winners li b{flex:1}.winners .n{width:26px;height:26px;border-radius:50%;background:var(--gold);color:var(--navy-900);display:grid;place-items:center;font-size:12px;font-weight:800;flex:none}
+.edit-modal{position:fixed;inset:0;z-index:60;background:rgba(5,11,31,.55);display:grid;place-items:center;padding:16px}
+.edit-modal form{width:100%;max-width:440px;display:grid;gap:12px}
 .winner-modal .who{font-size:clamp(28px,6vw,52px)}
 .url-box{font-family:ui-monospace,monospace;font-size:13px;background:#f3f4f8;padding:10px 12px;border-radius:10px;word-break:break-all;flex:1}
 .setup{max-width:900px;margin:0 auto;padding:24px 16px}
@@ -1354,7 +1356,7 @@ function renderDashboard(main) {
         <td>${esc(e.employee_code)}</td><td style="font-weight:600">${esc(fullName(e))}</td><td>${esc(e.affiliate)}</td>
         <td>${p ? fmtTime(e.checked_in_at) : '—'}</td>
         <td><span class="badge ${p ? 'badge-present' : 'badge-absent'}">${p ? 'Present' : 'Not Yet Checked In'}</span></td>
-        <td class="hide-sm" style="text-align:right">${p && ME && ME.role === 'admin' ? `<button class="btn btn-danger btn-sm" data-undo="${e.id}">Undo</button>` : ''}</td>
+        <td class="hide-sm" style="text-align:right;white-space:nowrap">${ME && ME.role === 'admin' ? `<button class="btn btn-outline btn-sm" data-edit="${e.id}" title="Edit name">✎ Edit</button>` : ''}${p && ME && ME.role === 'admin' ? ` <button class="btn btn-danger btn-sm" data-undo="${e.id}">Undo</button>` : ''}</td>
       </tr>`;
     }).join('') : '<tr><td colspan="6" class="empty">No matching employees.</td></tr>';
     for (const id of ['#xlsxBtn', '#pdfBtn']) if ($(id)) $(id).disabled = rows.length === 0;
@@ -1392,6 +1394,8 @@ function renderDashboard(main) {
   };
   document.querySelectorAll('th[data-sort]').forEach((th) => th.onclick = () => { st.sort = th.dataset.sort; draw(); });
   $('#tbody').onclick = async (e) => {
+    const ed = e.target.closest('[data-edit]');
+    if (ed) { const emp = st.map.get(ed.dataset.edit); if (emp) editEmployee(emp, (row) => { st.map.set(row.id, row); draw(); }); return; }
     const b = e.target.closest('[data-undo]'); if (!b) return;
     const emp = st.map.get(b.dataset.undo);
     if (!emp || !confirm(`Undo check-in for ${fullName(emp)}? They will be marked "Not Yet Arrived".`)) return;
@@ -1941,6 +1945,49 @@ function renderPersonnel(main) {
   $('#copyMsg').onclick = (e) => copy(instructions, e.target);
 
   load();
+}
+
+/* --------------------------- Edit one employee (Admin) --------------------------- */
+function editEmployee(emp, onSaved) {
+  const affs = [...new Set([...document.querySelectorAll('#affSel option')].map((o) => o.value).filter((v) => v && v !== 'All'))];
+  const el = document.createElement('div');
+  el.className = 'edit-modal'; el.setAttribute('role', 'dialog');
+  el.innerHTML = `
+    <form class="card" id="editForm">
+      <h3 style="margin:0">Edit name</h3>
+      <div style="font-size:13px;color:var(--muted)">Employee ID: <b>${esc(emp.employee_code)}</b> · Check-in status is not changed.</div>
+      <div><label class="label">Last name</label><input class="input" name="last_name" required value="${esc(emp.last_name)}"></div>
+      <div><label class="label">First name</label><input class="input" name="first_name" required value="${esc(emp.first_name)}"></div>
+      <div><label class="label">Affiliate</label><input class="input" name="affiliate" required list="editAffs" value="${esc(emp.affiliate)}">
+        <datalist id="editAffs">${affs.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+      <div><label class="label">Department <span style="color:var(--muted);font-weight:400">(optional)</span></label><input class="input" name="department" value="${esc(emp.department || '')}"></div>
+      <div id="editErr"></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end">
+        <button type="button" class="btn btn-outline" id="editCancel">Cancel</button>
+        <button class="btn btn-gold" id="editSave">Save</button>
+      </div>
+    </form>`;
+  document.body.appendChild(el);
+  const close = () => el.remove();
+  $('#editCancel', el).onclick = close;
+  el.onclick = (ev) => { if (ev.target === el) close(); };
+  setTimeout(() => el.querySelector('[name=last_name]').focus(), 30);
+  $('#editForm', el).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, v = (k) => f.elements[k].value.trim();
+    const row = { employee_code: emp.employee_code, last_name: v('last_name').toUpperCase(), first_name: v('first_name').toUpperCase(), affiliate: v('affiliate').toUpperCase(), department: v('department') };
+    if (!row.last_name || !row.first_name || !row.affiliate) return;
+    const btn = $('#editSave', el); btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      await adminRpc('admin_upsert_employees', { p_rows: [row] });
+      close();
+      onSaved({ ...emp, ...row, department: row.department || null });
+      toast(`Saved <b>${esc(row.last_name)}, ${esc(row.first_name)}</b>`);
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'Save';
+      $('#editErr', el).innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+    }
+  };
 }
 
 /* --------------------------- Raffle (wheel of names) --------------------------- */
